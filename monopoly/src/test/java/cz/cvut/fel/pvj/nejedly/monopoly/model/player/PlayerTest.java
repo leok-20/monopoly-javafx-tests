@@ -9,8 +9,6 @@ import cz.cvut.fel.pvj.nejedly.monopoly.model.board.squares.Utility;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -53,17 +51,19 @@ class PlayerTest {
     }
 
     // Money changes add and subtract balances without allowing a negative balance.
-    @ParameterizedTest(name = "Player money balance ${0} changed by -${1} should be equal to ${2}")
-    @CsvSource({"100, 50, 150", "100, -50, 50", "100, -100, 0", "100, -101, 0", "100, -200, 0"})
-    void changeMoneyBalanceByPositiveAmount(int playerMoney, int changeBy, int moneyBalanceResult) {
-        // arrange
-        Player player = new Player(null, 0, playerMoney, false, false, FXCollections.observableArrayList(), 0);
+    @Test
+    void changeMoneyBalanceByPositiveAmount() {
+        int[][] cases = {{50, 150}, {-50, 50}, {-100, 0}, {-101, 0}, {-200, 0}};
+        for (int[] testCase : cases) {
+            // arrange
+            Player player = new Player(null, 0, 100, false, false, FXCollections.observableArrayList(), 0);
 
-        // action
-        player.changeMoneyBalanceBy(changeBy);
+            // action
+            player.changeMoneyBalanceBy(testCase[0]);
 
-        // assert
-        assertEquals(moneyBalanceResult, player.getMoney().get());
+            // assert
+            assertEquals(testCase[1], player.getMoney().get());
+        }
     }
 
     // A new player starts at GO with the standard balance and no owned properties.
