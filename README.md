@@ -117,5 +117,24 @@ The application enables you save and load a game. An example of `saved-game.json
 The application follows the MCV architecture for better organization and flexibility.
 <img src="data-object-model.png" alt="data object model">
 
+
+
+## Running the regression suite
+**Prerequisites:** Java 17, Maven (`mvn` on PATH), curl, and an `email.env`
+file in the repo root (shared privately; not in git).
+
+1. Open a terminal:
+   - Windows: **Git Bash**
+   - macOS / Linux: **Terminal**
+2. Go to the repo root:
+       cd path/to/monopoly-javafx-tests
+3. Run the script with the recipient's email:
+       ./buildTestSuite.sh monopoly-java-fx-tests@maildrop.cc
+4. Check the results:
+   - Console: "Did build run" and "Did tests pass" (True/False)
+   - Email: https://maildrop.cc → inbox `monopoly-java-fx-tests`
+   - Logs: `build.log` and `test.log` in the repo root
+
+If you get "Permission denied", run `bash buildTestSuite.sh <email>` instead.
 ***
 **Note:** The JavaFX Monopoly board game was my semester project for the subject "Programming in JAVA" (B0B36PJV) at CTU in Prague.
