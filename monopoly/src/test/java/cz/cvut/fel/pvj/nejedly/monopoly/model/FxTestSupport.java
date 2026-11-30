@@ -20,10 +20,17 @@ final class FxTestSupport {
 
         // Wait for JavaFX runtime to be ready before creating UI objects:
         CountDownLatch startup = new CountDownLatch(1);
-        Platform.startup(() -> {
-            Platform.setImplicitExit(false);
-            startup.countDown();
-        });
+        try{
+            Platform.startup(() -> {
+                Platform.setImplicitExit(false);
+                startup.countDown();
+            });
+        } catch (IllegalStateException alreadyStarted) {
+            // Another test class (e.g. GameControllerTest) already started JavaFX
+            started = true;
+            return;
+        }
+
         try {
             if (!startup.await(10, TimeUnit.SECONDS)) {
                 throw new AssertionError("JavaFX toolkit did not start");
