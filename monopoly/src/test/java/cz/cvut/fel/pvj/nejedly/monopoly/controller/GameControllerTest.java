@@ -1,13 +1,18 @@
 package cz.cvut.fel.pvj.nejedly.monopoly.controller;
 
+import com.github.cliftonlabs.json_simple.JsonException;
 import cz.cvut.fel.pvj.nejedly.monopoly.model.GameModel;
 import cz.cvut.fel.pvj.nejedly.monopoly.model.board.Board;
 import cz.cvut.fel.pvj.nejedly.monopoly.model.board.squares.Cards;
+import cz.cvut.fel.pvj.nejedly.monopoly.model.board.squares.GoToJail;
 import cz.cvut.fel.pvj.nejedly.monopoly.model.board.squares.Ownable;
+import cz.cvut.fel.pvj.nejedly.monopoly.model.board.squares.Property;
 import cz.cvut.fel.pvj.nejedly.monopoly.model.board.squares.Square;
 import cz.cvut.fel.pvj.nejedly.monopoly.model.die.Die;
 import cz.cvut.fel.pvj.nejedly.monopoly.model.decks.cards.Card;
 import cz.cvut.fel.pvj.nejedly.monopoly.model.decks.cards.CardType;
+import cz.cvut.fel.pvj.nejedly.monopoly.model.decks.cards.MoveToCard;
+import cz.cvut.fel.pvj.nejedly.monopoly.model.decks.cards.NearestSquareCard;
 import cz.cvut.fel.pvj.nejedly.monopoly.model.player.Player;
 import cz.cvut.fel.pvj.nejedly.monopoly.view.GameView;
 import cz.cvut.fel.pvj.nejedly.monopoly.view.MenuView;
@@ -23,21 +28,28 @@ import javafx.stage.Stage;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.FileNotFoundException;
 import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -191,7 +203,7 @@ class GameControllerTest {
 
     // Rolling doubles frees the jailed player and continues real movement.
     @Test
-    void rollingDoublesFreesJailedPlayer() throws InterruptedException {
+    void rollingDoublesFreesJailedPlayer() {
         player.setInJail(true);
         when(gameModel.getDie()).thenReturn(new Die() {
             @Override
@@ -270,24 +282,196 @@ class GameControllerTest {
         verify(stage, times(2)).close();
     }
 
+    @Test
+    void showsMenuAndStartsNewGame() {
+        Scene menuScene = mock(Scene.class);
+        Scene gameScene = mock(Scene.class);
+        try (var stages = mockConstruction(Stage.class);
+             var menus = mockConstruction(MenuView.class,
+                     (menu, context) -> when(menu.getScene()).thenReturn(menuScene));
+             var views = mockConstruction(GameView.class, (view, context) -> {
+                 GameModel startedGame = (GameModel) context.arguments().get(0);
+                 assertEquals(2, startedGame.getPlayers().size());
+                 when(view.getScene()).thenReturn(gameScene);
+             })) {
+            controller.initialize();
+
+            Stage stage = stages.constructed().get(0);
+            when(menuScene.getWindow()).thenReturn(stage);
+            verify(menus.constructed().get(0)).init();
+            verify(stage).setTitle("Monopoly");
+            verify(stage).setResizable(false);
+            verify(stage).setScene(menuScene);
+            verify(stage).show();
+
+            controller.startNewGameButtonPressed(menuScene, 2);
+
+            verify(views.constructed().get(0)).init();
+            verify(stage).setScene(gameScene);
+            verify(stage, times(2)).show();
+        }
+    }
+
+    @Test
+    void endingTurnAdvancesToNextPlayerAndEnablesRolling() {
+        gameView.getRollButton().setDisable(true);
+
+        controller.endTurnButtonPressed(null);
+
+        verify(gameModel).setNextPlayerAsActive();
+        assertFalse(gameView.getRollButton().isDisabled());
+    }
+
+    @Test
+    void savesGameAndReturnsToMenu() throws ReflectiveOperationException {
+        MenuView menu = mock(MenuView.class);
+        Scene menuScene = mock(Scene.class);
+        Scene gameScene = mock(Scene.class);
+        Stage stage = mock(Stage.class);
+        when(menu.getScene()).thenReturn(menuScene);
+        when(gameScene.getWindow()).thenReturn(stage);
+        Field menuField = GameController.class.getDeclaredField("menuView");
+        menuField.setAccessible(true);
+        menuField.set(controller, menu);
+
+        controller.saveGameButtonPressed(gameScene);
+
+        verify(gameModel).save();
+        verify(stage).setScene(menuScene);
+        verify(stage).show();
+    }
+
+    @Test
+    void displaysLoadedGame() {
+        Scene menuScene = mock(Scene.class);
+        Scene gameScene = mock(Scene.class);
+        Stage stage = mock(Stage.class);
+        when(menuScene.getWindow()).thenReturn(stage);
+        try (var models = mockStatic(GameModel.class);
+             var views = mockConstruction(GameView.class, (view, context) -> {
+                 assertSame(gameModel, context.arguments().get(0));
+                 when(view.getScene()).thenReturn(gameScene);
+             })) {
+            models.when(GameModel::load).thenReturn(gameModel);
+
+            controller.loadGameButtonPressed(menuScene);
+
+            verify(views.constructed().get(0)).init();
+            verify(stage).setScene(gameScene);
+            verify(stage).show();
+        }
+    }
+
+    @Test
+    void reportsMissingSavedGame() {
+        assertLoadFailure(new FileNotFoundException("saved-game.json"), "File not found.");
+    }
+
+    @Test
+    void reportsMalformedSavedGame() {
+        assertLoadFailure(mock(JsonException.class), "Parsing JSON error.");
+    }
+
+    private void assertLoadFailure(Exception cause, String message) {
+        try (var models = mockStatic(GameModel.class);
+             var alerts = mockConstruction(Alert.class,
+                     (alert, context) -> assertEquals(message, context.arguments().get(1)))) {
+            models.when(GameModel::load).thenThrow(cause);
+
+            RuntimeException failure = assertThrows(RuntimeException.class,
+                    () -> controller.loadGameButtonPressed(null));
+
+            assertSame(cause, failure.getCause());
+            verify(alerts.constructed().get(0)).showAndWait();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void movementCardMovesPlayerToDestination(boolean findNearestSquare) throws Exception {
+        Square[] squares = gameModel.getBoard().getBoardSquares();
+        player.advancePositionBy(2);
+        Card card = findNearestSquare
+                ? new NearestSquareCard(CardType.COMMUNITY_CHEST, "Advance to nearest property", Property.class.getName())
+                : new MoveToCard(CardType.COMMUNITY_CHEST, "Advance to Baltic Avenue", squares[3]);
+        when(gameModel.steppedOnCards((Cards) squares[2], player)).thenReturn(card);
+
+        assertMovementFinishes(squares[2], card.toString());
+        assertEquals(3, player.getBoardPosition().get());
+        verify(gameModel).steppedOnOwnable((Ownable) squares[3], player);
+    }
+
+    @Test
+    void landingOnGoToJailDisablesRollingAfterMovement() throws Exception {
+        player.advancePositionBy(30);
+
+        // A one-step fixture keeps the real JavaFX animation short.
+        assertMovementFinishes(new GoToJail(30, 29),
+                "You have been send to jail! You stepped on Go To Jail square.\n"
+                        + "To get out of jail you need to roll doubles.");
+
+        assertTrue(player.isInJail().get());
+        assertTrue(gameView.getRollButton().isDisabled());
+    }
+
+    private void assertMovementFinishes(Square square, String alertMessage) throws Exception {
+        CountDownLatch animationFinished = new CountDownLatch(1);
+        FutureTask<Void> startMovement = new FutureTask<>(() -> {
+            gameView.getEndTurnButton().disableProperty().addListener((property, wasDisabled, isDisabled) -> {
+                if (wasDisabled && !isDisabled) {
+                    Platform.runLater(animationFinished::countDown);
+                }
+            });
+            try (var alerts = mockConstruction(Alert.class, (alert, context) ->
+                    assertEquals(alertMessage, context.arguments().get(1)))) {
+                stepOnSquare(square);
+                verify(alerts.constructed().get(0)).show();
+            }
+            return null;
+        });
+        Platform.runLater(startMovement);
+        startMovement.get(10, TimeUnit.SECONDS);
+        assertTrue(animationFinished.await(5, TimeUnit.SECONDS), "Movement animation did not finish");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 2", "12, 28"})
+    void showsRentForAnotherPlayersSquare(int position, int rent) throws ReflectiveOperationException {
+        Square square = gameModel.getBoard().getBoardSquares()[position];
+        Ownable ownable = (Ownable) square;
+        ownable.setOwner(new Player("Owner", "boot.png"));
+        when(gameModel.steppedOnOwnable(ownable, player)).thenReturn(false);
+        Die die = mock(Die.class);
+        when(die.getDieRollTotal()).thenReturn(7);
+        when(gameModel.getDie()).thenReturn(die);
+
+        String expected = "You stepped on " + square.getName() + ", which is owned by Owner.\nPay rent $" + rent + ".";
+        try (var alerts = mockConstruction(Alert.class,
+                (alert, context) -> assertEquals(expected, context.arguments().get(1)))) {
+            stepOnSquare(square);
+            verify(alerts.constructed().get(0)).show();
+        }
+    }
+
+    private void stepOnSquare(Square square) throws ReflectiveOperationException {
+        var handler = GameController.class.getDeclaredMethod("stepOnSquare", Player.class, Square.class);
+        handler.setAccessible(true);
+        handler.invoke(controller, player, square);
+    }
+
     // Stepping on a square dispatches the correct board square type to the model.
     @Test
     void squaresTriggerCorrectHandlers() throws ReflectiveOperationException {
         when(gameModel.steppedOnCards(any(Cards.class), any(Player.class))).thenReturn(new Card(CardType.COMMUNITY_CHEST, "test"));
-        var stepOnSquare = GameController.class.getDeclaredMethod("stepOnSquare", Player.class, Square.class);
-        stepOnSquare.setAccessible(true);
         Square[] squares = gameModel.getBoard().getBoardSquares();
-        player.advancePositionBy(10);
 
         try (var ignored = mockConstruction(Alert.class)) {
-            stepOnSquare.invoke(controller, player, squares[1]);
-            stepOnSquare.invoke(controller, player, squares[2]);
-            stepOnSquare.invoke(controller, player, squares[4]);
-            stepOnSquare.invoke(controller, player, squares[30]);
-            stepOnSquare.invoke(controller, player, squares[0]);
+            stepOnSquare(squares[1]);
+            stepOnSquare(squares[2]);
+            stepOnSquare(squares[4]);
+            stepOnSquare(squares[0]);
         }
 
-        assertTrue(player.isInJail().get());
         verify(gameModel).steppedOnOwnable(any(Ownable.class), any(Player.class));
         verify(gameModel).steppedOnCards(any(Cards.class), any(Player.class));
     }
